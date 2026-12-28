@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-title" content="Seronis">
+<title>Seronis barber</title>
+<style>
+:root{color-scheme:dark;--bg:#14181a;--panel:#1e2427;--ink:#f1ece0;--mute:#9da6a8;--gold:#d4a947;--line:#343d41}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Tahoma,sans-serif}
+main{max-width:28rem;margin:auto;padding:1.25rem}
+h1{color:var(--gold);margin:0 0 1rem}
+button,input{font:inherit;border-radius:.5rem;border:1px solid var(--line);padding:.6rem .8rem;background:var(--panel);color:var(--ink)}
+input{width:100%;margin-bottom:.6rem}
+button.go{background:var(--gold);border-color:var(--gold);color:#14181a;font-weight:700}
+button:disabled{opacity:.45}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:.8rem;padding:1rem;margin:.75rem 0}
+.stamps{display:grid;grid-template-columns:repeat(4,1fr);gap:.6rem;margin:.75rem 0}
+.stamps i{aspect-ratio:1;border:2px dashed var(--line);border-radius:50%;display:grid;place-items:center;font-style:normal;font-size:1.5rem}
+.stamps i.on{border:3px double #14181a;background:var(--gold);color:#14181a}
+.mute{color:var(--mute);font-size:.9rem}
+.row{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.5rem}
+#msg{color:var(--gold);position:sticky;top:0;background:var(--bg);min-height:1.6rem}
+</style>
+</head>
+<body>
+<main>
+<h1>Seronis barber</h1>
+<div id="msg" role="status">جارٍ التحميل…</div>
+<div id="view"></div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js"></script>
+<script>
+const view=document.getElementById('view'), token=new URLSearchParams(location.search).get('c');
+const say=t=>document.getElementById('msg').textContent=t||'';
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
+const btn=(t,fn,cls)=>{const b=el('button',t,cls);b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){say(explain(e))}b.disabled=false};return b};
+const inp=(ph,type)=>{const i=el('input');i.placeholder=ph;i.type=type||'text';return i};
+const explain=e=>{const m=e.message||'';
+  if(m.includes('too_soon'))return 'أضيف طابع قبل أقل من ساعتين.';
+  if(e.code==='23505')return 'هذا الرقم مسجل من قبل.';
+  if(e.code==='23514')return 'البطاقة ممتلئة.';
+  if(m.includes('Invalid login'))return 'البريد أو كلمة السر غير صحيحة.';
+  return 'تعذر التنفيذ: '+m};
+const must=r=>{if(r.error)throw r.error;return r.data};
+let db, shop, filter=false;
+
+function card(name,stamps){
+  const d=el('div','','card'), s=el('div','','stamps');
+  d.append(el('strong',name));
+  for(let i=0;i<8;i++)s.append(el('i',i<stamps?'✂':'',i<stamps?'on':''));
+  d.append(s,el('div',stamps>=8?'هديتك جاهزة: حلاقة مجانية':'بقي '+(8-stamps)+' من الطوابع للحلاقة المجانية'));
+  return d;
+}
+async function customer(){
+  const c=must(await db.rpc('get_card',{p_token:token}))[0];
+  view.replaceChildren();say('');
+  if(!c)return say('هذه البطاقة غير موجودة.');
+  view.append(el('h2',c.shop),card(c.name,c.stamps),btn('تحديث',customer));
+}
+function login(){
+  const m=inp('البريد','email'), p=inp('كلمة السر','password');
+  view.replaceChildren(el('p','دخول الحلاق'),m,p,btn('دخول',async()=>{
+    must(await db.auth.signInWithPassword({email:m.value.trim(),password:p.value}));
+    await barber();
+  },'go'));
+}
+async function share(c){
+  const url=location.origin+location.pathname+'?c='+c.token;
+  if(navigator.share){try{await navigator.share({title:'بطاقتك في '+shop.name,url})}catch(e){}}
+  else{await navigator.clipboard.writeText(url);say('نُسخ رابط البطاقة.')}
+}
+async function barber(){
+  shop=must(await db.from('shops').select('id,name').maybeSingle());
+  view.replaceChildren();say('');
+  if(!shop){
+    const n=inp('اسم المحل');
+    view.append(n,btn('إنشاء المحل',async()=>{
+      if(!n.value.trim())return say('اكتب اسم المحل.');
+      must(await db.from('shops').insert({name:n.value.trim()}));await barber();
+    },'go'));
+    return;
+  }
+  const all=must(await db.from('customers').select('*').order('last_visit',{ascending:false}));
+  const away=all.filter(c=>Date.now()-new Date(c.last_visit)>30*864e5);
+  const n=inp('اسم الزبون'), p=inp('رقم الهاتف','tel');
+  const f=el('div','','row');
+  f.append(btn('كل الزبائن ('+all.length+')',()=>{filter=false;return barber()},filter?'':'go'),
+    btn('غائبون 30 يوماً ('+away.length+')',()=>{filter=true;return barber()},filter?'go':''));
+  view.append(el('h2',shop.name),n,p,btn('إضافة زبون',async()=>{
+    const phone=p.value.replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/\D/g,'');
+    if(!n.value.trim()||phone.length<9)return say('اكتب الاسم ورقم هاتف صحيحاً.');
+    must(await db.from('customers').insert({shop_id:shop.id,name:n.value.trim(),phone}));await barber();
+  },'go'),f);
+  (filter?away:all).forEach(c=>{
+    const d=card(c.name,c.stamps), r=el('div','','row');
+    const act=fn=>async()=>{must(await db.rpc(fn,{p_id:c.id}));await barber();say('تم الحفظ')};
+    r.append(c.stamps>=8?btn('سلّم الحلاقة المجانية',act('redeem_card'),'go'):btn('أضف طابعاً',act('add_stamp'),'go'));
+    if(c.stamps>0)r.append(btn('تراجع',act('undo_stamp')));
+    r.append(btn('رابط الزبون',()=>share(c)));
+    d.append(el('div',c.phone,'mute'),r);view.append(d);
+  });
+  view.append(btn('تسجيل الخروج',async()=>{await db.auth.signOut();login()}));
+}
+(async()=>{
+  if(!window.supabase)return say('تعذر التحميل. تحقق من الإنترنت.');
+  db=window.supabase.createClient('https://hcidswgjgiawneqnqtyl.supabase.co','sb_publishable_zc58E-bnoROHsobdRHbw3g_wLS8czoF');
+  if(token)return customer();
+  const {data}=await db.auth.getSession();
+  if(data.session)return barber();
+  say('');login();
+})().catch(e=>say(explain(e)));
+</script>
+</body>
+</html>
